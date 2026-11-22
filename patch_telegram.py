@@ -307,6 +307,27 @@ def patch_arm64_slice(buf: bytearray, slice_off: int, slice_size: int) -> int:
                     if found_thunk:
                         break
 
+    # -------------------------------------------------------------------------
+    # 6. Allow Hiding Translation Bar Without Telegram Premium (Kill Paywall)
+    # -------------------------------------------------------------------------
+    hide_paywall_fn = symbols.get("_$s12Localization4L10nC35chatTranslateMenuHidePaywallTooltipSSvgZ")
+    if hide_paywall_fn:
+        for off in range(0x4000, min(len(slice_bytes), 0x5200000), 4):
+            ins = struct.unpack("<I", slice_bytes[off : off + 4])[0]
+            if (ins >> 26) == 0b100101:
+                target = (off + sign_extend(ins & 0x3FFFFFF, 26) * 4) & 0xFFFFFFFF
+                if target == hide_paywall_fn:
+                    for scan in range(off - 4, max(0x4000, off - 0x280), -4):
+                        i0, i1 = struct.unpack("<II", slice_bytes[scan : scan + 8])
+                        if i0 == 0xD63F0100 and (i1 & 0xFFF8001F) == 0x36000000:  # blr x8; tbz w0, #0, ...
+                            write_at(
+                                scan + 4,
+                                bytes.fromhex("1f2003d5"),  # nop
+                                "Translate: Allow hiding translation bar without Premium",
+                            )
+                            break
+                    break
+
     return patched
 
 
@@ -467,6 +488,25 @@ def patch_x86_64_slice(buf: bytearray, slice_off: int, slice_size: int) -> int:
                                 break
                     if found_thunk:
                         break
+
+    # -------------------------------------------------------------------------
+    # 6. Allow Hiding Translation Bar Without Telegram Premium (Kill Paywall)
+    # -------------------------------------------------------------------------
+    hide_paywall_fn = symbols.get("_$s12Localization4L10nC35chatTranslateMenuHidePaywallTooltipSSvgZ")
+    if hide_paywall_fn:
+        for off in range(0x4000, min(len(slice_bytes), 0x5200000)):
+            if slice_bytes[off] == 0xE8:
+                rel32 = struct.unpack("<i", slice_bytes[off + 1 : off + 5])[0]
+                if ((off + 5 + rel32) & 0xFFFFFFFF) == hide_paywall_fn:
+                    for scan in range(off - 8, max(0x4000, off - 0x280), -1):
+                        if slice_bytes[scan : scan + 7] == b"\xff\x51\x48\xa8\x01\x0f\x84":
+                            write_at(
+                                scan + 5,
+                                b"\x90" * 6,
+                                "Translate: Allow hiding translation bar without Premium",
+                            )
+                            break
+                    break
 
     return patched
 
