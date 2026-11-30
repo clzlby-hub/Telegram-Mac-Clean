@@ -27,12 +27,28 @@ jobs:
         run: |
           python3 patch_telegram.py ./Telegram.app/Contents/MacOS/Telegram
 
-      - name: 3. Strip Provisioning Profiles & Re-sign App (Ad-hoc)
+      - name: 3. Strip Provisioning Profiles & Re-sign App (Ad-hoc + XPC Sandbox)
         run: |
           find ./Telegram.app -name "embedded.provisionprofile" -delete
           rm -rf ./Telegram.app/Contents/_MASReceipt
           xattr -cr ./Telegram.app
           codesign --force --deep --sign - ./Telegram.app
+          cat << 'ENT' > xpc_sandbox.entitlements
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>com.apple.security.app-sandbox</key>
+              <true/>
+          </dict>
+          </plist>
+          ENT
+          for xpc in ./Telegram.app/Contents/XPCServices/*.xpc; do
+            [ -d "$xpc" ] && codesign --force --sign - --entitlements xpc_sandbox.entitlements "$xpc"
+          done
+          rm -f xpc_sandbox.entitlements
+          [ -d ./Telegram.app/Contents/Frameworks/SharedCore.framework ] && codesign --force --sign - ./Telegram.app/Contents/Frameworks/SharedCore.framework
+          codesign --force --sign - ./Telegram.app
           codesign --verify --deep --strict ./Telegram.app
 
       - name: 4. Package into Clean DMG
