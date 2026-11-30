@@ -77,11 +77,12 @@ def parse_export_trie_swift_symbols(slice_buf: bytes):
 
     walk_root(0)
 
-    # 2. Walk unstripped residual "$s\x00" sub-trie
+    # 2. Walk unstripped residual "$s\x00" sub-trie (or normal root trie if unstripped)
     s_pos = trie.rfind(b"$s\x00")
     if s_pos == -1:
         return {}
     start_node, _ = read_uleb(trie, s_pos + 3)
+    min_off = max_end if start_node >= max_end else 0
 
     symbols = {}
     visited = set()
@@ -89,7 +90,7 @@ def parse_export_trie_swift_symbols(slice_buf: bytes):
 
     while stack:
         offset, prefix = stack.pop()
-        if offset in visited or offset < max_end or offset >= len(trie):
+        if offset in visited or offset < min_off or offset >= len(trie):
             continue
         visited.add(offset)
         try:
@@ -113,12 +114,29 @@ def parse_export_trie_swift_symbols(slice_buf: bytes):
                 edge = trie[idx:end].decode("ascii", errors="ignore")
                 idx = end + 1
                 c_off, idx = read_uleb(trie, idx)
-                if max_end <= c_off < len(trie):
+                if min_off <= c_off < len(trie):
                     stack.append((c_off, prefix + edge))
         except Exception:
             continue
 
     return symbols
+
+
+def find_ad_messages_activate(slice_buf: bytes):
+    name_pos = slice_buf.find(b"_TtC12TelegramCore24AdMessagesHistoryContext\x00")
+    if name_pos == -1:
+        return None
+    # Scan __DATA for RO struct (+0x18 == name_pos), then Class struct (+0x20 == ro)
+    data_start = len(slice_buf) // 2
+    for ro in range(data_start, len(slice_buf) - 0x40, 8):
+        if (struct.unpack_from("<Q", slice_buf, ro + 0x18)[0] & 0xFFFFFFFF) == name_pos:
+            for cls in range(data_start, len(slice_buf) - 0xE0, 8):
+                if (struct.unpack_from("<Q", slice_buf, cls + 0x20)[0] & 0xFFFFFFFF) == ro:
+                    for off in (cls, cls + 0x40):
+                        act = struct.unpack_from("<Q", slice_buf, off + 0x98)[0] & 0xFFFFFFFF
+                        if 0x4000 < act < data_start:
+                            return act
+    return None
 
 
 def sign_extend(val: int, bits: int) -> int:
@@ -142,6 +160,8 @@ def patch_arm64_slice(buf: bytearray, slice_off: int, slice_size: int) -> int:
     # 1. Disable Channel Sponsored Ads (AdMessagesHistoryContext)
     # -------------------------------------------------------------------------
     ad_act = symbols.get("_$s12TelegramCore24AdMessagesHistoryContextC8activateyyF")
+    if not ad_act:
+        ad_act = find_ad_messages_activate(slice_bytes)
     if ad_act:
         write_at(ad_act, bytes.fromhex("c0035fd6"), "AdMessagesHistoryContext.activate() -> ret")
         # Find the closure right after activate()'s return (ret / retab) that calls AdMessagesHistoryContextImpl.activate()
@@ -347,6 +367,8 @@ def patch_x86_64_slice(buf: bytearray, slice_off: int, slice_size: int) -> int:
     # 1. Disable Channel Sponsored Ads (AdMessagesHistoryContext)
     # -------------------------------------------------------------------------
     ad_act = symbols.get("_$s12TelegramCore24AdMessagesHistoryContextC8activateyyF")
+    if not ad_act:
+        ad_act = find_ad_messages_activate(slice_bytes)
     if ad_act:
         write_at(ad_act, b"\xc3", "AdMessagesHistoryContext.activate() -> retq")
         for off in range(ad_act + 0x20, ad_act + 0x60):
@@ -541,3 +563,7 @@ def patch_telegram_binary(bin_path: Path):
 if __name__ == "__main__":
     target = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("./Telegram.app/Contents/MacOS/Telegram")
     patch_telegram_binary(target)
+    shared_core = target.parent.parent / "Frameworks" / "SharedCore.framework" / "Versions" / "A" / "SharedCore"
+    if shared_core.exists():
+        print(f"\nFound SharedCore.framework at {shared_core}, patching...")
+        patch_telegram_binary(shared_core)
