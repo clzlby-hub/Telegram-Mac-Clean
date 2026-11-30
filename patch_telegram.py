@@ -348,6 +348,55 @@ def patch_arm64_slice(buf: bytearray, slice_off: int, slice_size: int) -> int:
                             break
                     break
 
+    # -------------------------------------------------------------------------
+    # 7. Disable Auto-Update Checks & Update Notifications
+    # -------------------------------------------------------------------------
+    upd_xml_pos = slice_bytes.find(b"macos_stable_updates_xml\x00")
+    if upd_xml_pos != -1:
+        write_at(upd_xml_pos, b"\x00" * 25, "Updater: Clear macos_stable_updates_xml channel")
+
+    for sel_name in (b"bestValidUpdateInAppcast:forUpdater:\x00", b"feedURLStringForUpdater:\x00"):
+        sel_off = slice_bytes.find(sel_name)
+        if sel_off != -1:
+            for p in range(0x3000000, len(slice_bytes) - 12, 4):
+                rel = struct.unpack_from("<i", slice_bytes, p)[0]
+                target = p + rel
+                if 0x3800000 <= target <= len(slice_bytes) - 8:
+                    if (struct.unpack_from("<Q", slice_bytes, target)[0] & 0x7FFFFFF) == sel_off:
+                        imp_rel = struct.unpack_from("<i", slice_bytes, p + 8)[0]
+                        if imp_rel != 0:
+                            imp = (p + 8 + imp_rel) & 0xFFFFFFFF
+                            if 0x4000 < imp < 0x3C00000:
+                                write_at(
+                                    imp,
+                                    bytes.fromhex("000080d2c0035fd6"),
+                                    f"Updater: {sel_name.decode().strip(chr(0))} -> return nil",
+                                )
+                                break
+
+    req_xml = symbols.get(
+        "_$s12TelegramCore17requestUpdatesXml7account6source14SwiftSignalKit0I0Cy10Foundation4DataVAA20InternalUpdaterErrorOGAA7AccountC_SStF"
+    )
+    if req_xml:
+        for off in range(req_xml, min(len(slice_bytes) - 8, req_xml + 0x90), 4):
+            if slice_bytes[off : off + 8] == bytes.fromhex("e00316aae10315aa"):
+                write_at(off, bytes.fromhex("000080d20100fcd2"), "Updater: requestUpdatesXml -> empty source")
+                break
+
+    app_upd = symbols.get(
+        "_$s12TelegramCore19AccountStateManagerC13appUpdateInfo14SwiftSignalKit0J0CyAA03AppgH0VSgAE7NoErrorOGvg"
+    )
+    if app_upd:
+        for off in range(app_upd, min(len(slice_bytes) - 12, app_upd + 0x100), 4):
+            i0, i1, i2 = struct.unpack_from("<III", slice_bytes, off)
+            if (i0 & 0x9F000000) == 0x90000000 and (i1 & 0xFFC00000) == 0x91000000 and i2 == 0xA9014C08:
+                immlo = (i0 >> 29) & 3
+                immhi = (i0 >> 5) & 0x7FFFF
+                imm = sign_extend((immhi << 2) | immlo, 21) << 12
+                closure_fn = ((off & ~0xFFF) + imm + ((i1 >> 10) & 0xFFF)) & 0xFFFFFFFF
+                write_at(closure_fn, bytes.fromhex("c0035fd6"), "Updater: AccountStateManager.appUpdateInfo -> suppress")
+                break
+
     return patched
 
 
@@ -530,6 +579,43 @@ def patch_x86_64_slice(buf: bytearray, slice_off: int, slice_size: int) -> int:
                             break
                     break
 
+    # -------------------------------------------------------------------------
+    # 7. Disable Auto-Update Checks & Update Notifications
+    # -------------------------------------------------------------------------
+    upd_xml_pos = slice_bytes.find(b"macos_stable_updates_xml\x00")
+    if upd_xml_pos != -1:
+        write_at(upd_xml_pos, b"\x00" * 25, "Updater: Clear macos_stable_updates_xml channel")
+
+    for sel_name in (b"bestValidUpdateInAppcast:forUpdater:\x00", b"feedURLStringForUpdater:\x00"):
+        sel_off = slice_bytes.find(sel_name)
+        if sel_off != -1:
+            for p in range(0x4000000, len(slice_bytes) - 24, 8):
+                n_va, _, i_va = struct.unpack_from("<QQQ", slice_bytes, p)
+                if (n_va & 0xFFFFFFFF) == sel_off and (i_va & 0xFFFFFFFF) != 0:
+                    imp = i_va & 0xFFFFFFFF
+                    if 0x4000 < imp < 0x4600000:
+                        write_at(imp, b"\x31\xc0\xc3", f"Updater: {sel_name.decode().strip(chr(0))} -> return nil")
+                        break
+
+    req_xml = symbols.get(
+        "_$s12TelegramCore17requestUpdatesXml7account6source14SwiftSignalKit0I0Cy10Foundation4DataVAA20InternalUpdaterErrorOGAA7AccountC_SStF"
+    )
+    if req_xml:
+        idx = slice_bytes.find(b"\x4c\x89\xff\x4c\x89\xf6", req_xml, req_xml + 0x90)
+        if idx != -1:
+            write_at(idx, b"\x31\xff\x90", "Updater: requestUpdatesXml -> empty source")
+
+    app_upd = symbols.get(
+        "_$s12TelegramCore19AccountStateManagerC13appUpdateInfo14SwiftSignalKit0J0CyAA03AppgH0VSgAE7NoErrorOGvg"
+    )
+    if app_upd:
+        for off in range(app_upd, min(len(slice_bytes) - 16, app_upd + 0x100)):
+            if slice_bytes[off : off + 3] == b"\x48\x8d\x05" and slice_bytes[off + 7 : off + 11] == b"\x49\x89\x46\x10":
+                disp = struct.unpack_from("<i", slice_bytes, off + 3)[0]
+                closure_fn = (off + 7 + disp) & 0xFFFFFFFF
+                write_at(closure_fn, b"\xc3", "Updater: AccountStateManager.appUpdateInfo -> suppress")
+                break
+
     return patched
 
 
@@ -561,9 +647,20 @@ def patch_telegram_binary(bin_path: Path):
 
 
 if __name__ == "__main__":
+    import plistlib
+
     target = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("./Telegram.app/Contents/MacOS/Telegram")
     patch_telegram_binary(target)
     shared_core = target.parent.parent / "Frameworks" / "SharedCore.framework" / "Versions" / "A" / "SharedCore"
     if shared_core.exists():
         print(f"\nFound SharedCore.framework at {shared_core}, patching...")
         patch_telegram_binary(shared_core)
+    info_plist = target.parent.parent / "Info.plist"
+    if info_plist.exists():
+        with info_plist.open("rb") as f:
+            plist_data = plistlib.load(f)
+        if "SUFeedURL" in plist_data:
+            del plist_data["SUFeedURL"]
+            with info_plist.open("wb") as f:
+                plistlib.dump(plist_data, f)
+            print(f"Removed SUFeedURL from {info_plist}")
