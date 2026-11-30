@@ -660,7 +660,7 @@ if __name__ == "__main__":
         with info_plist.open("rb") as f:
             plist_data = plistlib.load(f)
         if "SUFeedURL" in plist_data:
-            del plist_data["SUFeedURL"]
+            plist_data["SUFeedURL"] = "http://127.0.0.1:65535/versions.xml"
             with info_plist.open("wb") as f:
                 plistlib.dump(plist_data, f)
-            print(f"Removed SUFeedURL from {info_plist}")
+            print(f"Redirected SUFeedURL to localhost in {info_plist}")
